@@ -19,80 +19,49 @@ export const COLOR_NAMES = {
 
 // Kaartlegenda:
 //  .  gewoon vakje       #  geen vakje
-//  S  startvakje (dik)   $  munt (+1 munt als je hem bedekt)
-//  o  steen (startvakje, telt voor Paden)
-//  G  poort (Park)
-//  letters A-Z  wijk (alleen Wijken)
+//  S  startvakje (dik)   o  steen (startvakje, telt voor Paden)
+//  G  poort (Park)       letters A-Z  wijk (alleen Wijken)
+// Bonusvakjes staan los in `bonus`: 'munt', 'regenboog' (1 los vakje overal)
+// of een kleur (gratis blokje van 2 in dat gebied).
+export const RULES_VERSION = 2;
+export const COIN_TRACK = 22;
+
 export const ZONES = [
   {
     id: 'akker', name: 'Akker', color: 'geel', icon: '🌾',
-    hint: 'Elke volle rij geeft de punten rechts. Begin op een dik vakje of sluit aan.',
-    map: [
-      '..$...',
-      '......',
-      '....$.',
-      '.$....',
-      'S....S',
-    ],
-    rowPoints: [9, 7, 5, 4, 3],
+    hint: 'Elke volle rij geeft de punten rechts. Begin onderaan op een dik vakje of sluit aan.',
+    map: ['.......', '.......', '.......', '.......', '.......', '.......', 'S..S..S'],
+    rowPoints: [14, 12, 10, 10, 8, 6, 4],
+    bonus: { '0_6': 'munt', '4_2': 'munt', '2_0': 'regenboog', '1_3': 'paars', '3_5': 'groen', '5_4': 'rood' },
   },
   {
     id: 'paden', name: 'Paden', color: 'paars', icon: '🪨',
-    hint: 'Verbind zoveel mogelijk stenen in één groep. Alleen je grootste groep telt.',
-    map: [
-      'o..#..o',
-      '...$...',
-      '..o..o.',
-      '.o..o..',
-      '...$...',
-      'o..#..o',
-    ],
-    // punten per aantal verbonden stenen (index = aantal)
-    stonePoints: [0, 0, 3, 6, 10, 14, 19, 24, 30],
+    hint: 'Verbind stenen in één groep. Alleen je grootste groep telt.',
+    map: ['o..#...o', '........', '..o..o..', '#......#', '#......#', '..o..o..', '........', 'o...#..o'],
+    stonePoints: [0, 0, 8, 13, 19, 26, 33, 41, 50],
+    bonus: { '1_6': 'munt', '6_1': 'munt', '3_3': 'regenboog', '1_1': 'geel', '6_6': 'blauw' },
   },
   {
     id: 'wijken', name: 'Wijken', color: 'rood', icon: '🏘️', free: true,
-    hint: 'Leg overal. Elke volle wijk geeft zoveel punten als ze vakjes heeft.',
-    map: [
-      'AABBBC',
-      'AABBBC',
-      'DDEEFC',
-      'DDEEFF',
-      'GGGHHF',
-      'GGGHHH',
-    ],
-    coins: [[1, 3], [4, 1]],
+    hint: 'Leg overal, ook los. Elke volle wijk geeft de punten die erin staan.',
+    map: ['AAABBCC', 'AAABBCC', 'ADDDBCC', '#DDEEE#', 'FFDEEGG', 'FFFHEGG', 'FFHHHGG'],
+    regionPoints: { A: 9, B: 7, C: 8, D: 8, E: 8, F: 9, G: 8, H: 6 },
+    bonus: { '1_4': 'munt', '5_0': 'munt', '3_3': 'regenboog', '0_6': 'groen', '6_4': 'geel' },
   },
   {
     id: 'park', name: 'Park', color: 'groen', icon: '🌳',
-    hint: 'Groei vanuit het midden naar de poorten. Elke bereikte poort levert meer op.',
-    map: [
-      'G..G..G',
-      '..#.#..',
-      '.$.....',
-      '#..S..#',
-      '.....$.',
-      '..#.#..',
-      'G..G..G',
-    ],
-    gatePoints: [0, 3, 7, 12, 17, 23, 29, 36, 44],
+    hint: 'Groei vanuit het midden ✦ naar de poorten ⛩. Hoe meer poorten verbonden, hoe meer punten.',
+    map: ['G...G...G', '.#.....#.', '...#.#...', '..#...#..', 'G...S...G', '..#...#..', '...#.#...', '.#.....#.', 'G...G...G'],
+    centre: [4, 4],
+    gatePoints: [0, 6, 13, 20, 28, 36, 45, 54, 64],
+    bonus: { '2_1': 'munt', '6_7': 'munt', '4_1': 'regenboog', '1_4': 'paars', '7_4': 'blauw', '4_7': 'rood' },
   },
   {
     id: 'toren', name: 'Toren', color: 'blauw', icon: '🗼',
-    hint: 'Bouw omhoog vanaf de grond. Alleen de hoogste verdieping die je haalt telt.',
-    map: [
-      '#...#',
-      '#.$.#',
-      '#...#',
-      '.....',
-      '...$.',
-      '.....',
-      '.$...',
-      '.....',
-      'SSSSS',
-    ],
-    // hoogte (1 = onderste rij) -> punten
-    floors: { 3: 3, 5: 7, 7: 12, 9: 20 },
+    hint: 'Bouw omhoog vanaf de grond. Alleen de hoogste verdieping met een getal telt.',
+    map: ['....', '....', '....', '....', '....', '....', '....', '....', '....', '....', '....', '....', '....', '....', '....', 'SSSS'],
+    floors: { 4: 8, 7: 16, 10: 24, 13: 34, 16: 48 },
+    bonus: { '10_2': 'munt', '3_1': 'munt', '6_0': 'regenboog', '13_3': 'geel', '8_1': 'rood', '1_2': 'groen' },
   },
 ];
 
@@ -122,26 +91,15 @@ const S = {
 };
 export const SHAPES = S;
 
-const BASE = ['I2', 'I3', 'L3', 'O4', 'T4', 'L4', 'S4'];
-const EXTRA = {
-  geel: ['I5', 'P5'],
-  paars: ['W5', 'N5'],
-  rood: ['X5', 'U5'],
-  groen: ['Z5', 'F5'],
-  blauw: ['L5', 'T5'],
-};
-const COIN_SHAPES = new Set(['I2', 'I3']);
+// Elke kleur (en regenboog) heeft dezelfde 8 vormen: 6 grote en 2 kleine met een munt.
+const DECK_SHAPES = ['U5', 'T5', 'Z5', 'W5', 'F5', 'V5', 'I3', 'L3'];
+const COIN_SHAPES = new Set(['I3', 'L3']);
 
 function makeCards() {
   const cards = [];
-  for (const color of ['geel', 'paars', 'rood', 'groen', 'blauw']) {
-    for (const sh of [...BASE, ...EXTRA[color]]) {
-      cards.push({ shape: sh, color, coin: COIN_SHAPES.has(sh) });
-    }
+  for (const color of ['geel', 'paars', 'rood', 'groen', 'blauw', 'regenboog']) {
+    for (const sh of DECK_SHAPES) cards.push({ shape: sh, color, coin: COIN_SHAPES.has(sh) });
   }
-  cards.push({ shape: 'L3', color: 'regenboog', coin: true });
-  cards.push({ shape: 'T4', color: 'regenboog', coin: false });
-  cards.push({ shape: 'V5', color: 'regenboog', coin: false });
   return cards.map((c, i) => ({ ...c, id: i }));
 }
 export const CARDS = makeCards(); // 48 kaarten
@@ -176,18 +134,17 @@ export function revealed(seed, turn) {
 export function zoneCell(zone, r, c) {
   const ch = zone.map[r]?.[c];
   if (ch === undefined || ch === '#') return null;
-  const cell = { start: false, coin: false, stone: false, gate: false, region: null };
-  if (zone.id === 'wijken') {
-    cell.region = ch;
-    cell.coin = zone.coins.some(([a, b]) => a === r && b === c);
-  } else {
+  const b = zone.bonus?.[`${r}_${c}`] || null;
+  const cell = { start: false, stone: false, gate: false, region: null, bonus: b, coin: b === 'munt' };
+  if (zone.id === 'wijken') cell.region = ch;
+  else {
     cell.start = ch === 'S' || ch === 'o';
     cell.stone = ch === 'o';
-    cell.coin = ch === '$';
     cell.gate = ch === 'G';
   }
   return cell;
 }
+
 export const zoneById = Object.fromEntries(ZONES.map(z => [z.id, z]));
 export const key = (r, c) => `${r}_${c}`;
 export const unkey = k => k.split('_').map(Number);
@@ -290,10 +247,10 @@ export function scoreZone(zone, filled) {
         sizes[reg] = (sizes[reg] || 0) + 1;
         if (zf[key(r, c)]) done[reg] = (done[reg] || 0) + 1;
       }
-      return Object.keys(sizes).reduce((s, reg) => s + (done[reg] === sizes[reg] ? sizes[reg] : 0), 0);
+      return Object.keys(sizes).reduce((s, reg) => s + (done[reg] === sizes[reg] ? zone.regionPoints[reg] : 0), 0);
     }
     case 'park': {
-      const centre = key(3, 3);
+      const centre = key(...zone.centre);
       if (!zf[centre]) return 0;
       const comp = components(zone, zf).find(cp => cp.includes(centre));
       const n = comp.filter(k => zoneCell(zone, ...unkey(k)).gate).length;

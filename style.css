@@ -116,3 +116,32 @@ dialog .btn { width: 100%; margin-top: 8px; }
   .selmsg.bad { background: #43201D; color: #F3B4AE; }
   .card-tag { background: #F1EADF; color: #1C1A17; }
 }
+
+/* ---------- versie 2 ---------- */
+.cell { user-select: none; -webkit-user-select: none; }
+.placing .zone.target .grid { touch-action: none; }
+.placing .zone.dim { opacity: .45; }
+.placing .zone.target { box-shadow: 0 0 0 2px var(--zc); }
+.bonus { font-style: normal; display: flex; }
+.bn { display: block; width: calc(var(--cs) * .5); height: calc(var(--cs) * .26); border-radius: 3px; background: var(--bc); box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px var(--bc); transform: rotate(-35deg); }
+.bn.rb { width: calc(var(--cs) * .3); height: calc(var(--cs) * .3); background: linear-gradient(135deg, #E8AE1C, #DB4B45, #8B5CC9, #3479D1, #3E9E62); transform: rotate(45deg); box-shadow: 0 0 0 1.5px #fff; }
+.regpts { font-style: normal; font-weight: 800; font-size: calc(var(--cs) * .38); color: var(--zc); }
+.ptable { display: flex; justify-content: center; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+.ptable span { display: flex; flex-direction: column; align-items: center; min-width: 32px; padding: 2px 4px; border-radius: 6px; background: color-mix(in srgb, var(--zc) 12%, transparent); font-weight: 700; color: var(--zc); font-size: .85rem; }
+.ptable small { font-weight: 500; color: var(--muted); font-size: .7rem; }
+.cointrack { background: var(--paper); border-radius: 14px; border: 1px solid var(--line); border-top: 5px solid #C9A227; padding: 10px; }
+.coins-row { display: grid; grid-template-columns: repeat(11, 1fr); gap: 5px; margin: 8px 0 4px; }
+.coins-row i { aspect-ratio: 1; border-radius: 50%; border: 2px solid #C9A227; }
+.coins-row i.on { background: radial-gradient(circle at 35% 35%, #FFE27A, #C9A227); }
+
+.dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--paper); border-top: 1px solid var(--line); box-shadow: 0 -6px 20px rgba(0,0,0,.08); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); max-width: 480px; margin: 0 auto; border-radius: 16px 16px 0 0; }
+.dock-top { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.dock-shape { flex: none; display: flex; align-items: center; justify-content: center; min-width: 52px; min-height: 44px; background: var(--bg); border-radius: 10px; padding: 4px; }
+.dock-text { flex: 1; font-size: .95rem; }
+.dock-text .selmsg { display: inline-block; margin: 0; }
+.pending { display: flex; gap: 4px; align-items: center; opacity: .8; }
+.mini { display: flex; padding: 2px; background: var(--bg); border-radius: 6px; }
+.dock .actions { margin-top: 8px; }
+.dock .btn.big { flex: 1; }
+body.docked #app { padding-bottom: 190px; }
+body.docked #toast { bottom: calc(150px + env(safe-area-inset-bottom)); }

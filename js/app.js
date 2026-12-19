@@ -1,6 +1,6 @@
 import {
   ZONES, zoneById, zoneCell, key, unkey, COLORS, COLOR_NAMES, SHAPES, CARDS, TURNS, START_COINS,
-  revealed, checkPlacement, scoreSheet, scoreZone, currentTurn, phaseFor, starterOf, otherOf, leftoverIndex,
+  revealed, checkPlacement, RULES_VERSION, COIN_TRACK, scoreSheet, scoreZone, currentTurn, phaseFor, starterOf, otherOf, leftoverIndex,
 } from './game.js';
 import { backend } from './net.js';
 
@@ -32,7 +32,6 @@ let game = null;
 let role = null;          // 'p1' | 'p2' | null
 let draft = null;         // lokale beurt: wordt pas bij "Klaar" verstuurd
 let sel = [];             // geselecteerde vakjes [zoneId, r, c]
-let pickChoice = null;
 let view = 'me';
 let unsub = null;
 let lastPhase = null;
@@ -102,7 +101,7 @@ function renderHome() {
     if (!nameOk()) return;
     const c = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
     await backend.create(c, {
-      v: 1, created: Date.now(), seed: Math.floor(Math.random() * 2 ** 31),
+      v: RULES_VERSION, created: Date.now(), seed: Math.floor(Math.random() * 2 ** 31),
       players: { p1: { id: me.id, name: me.name } },
       sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
     });
@@ -145,6 +144,7 @@ async function openGame(c) {
     role = r.value?.id === me.id ? 'p2' : null;
   }
   if (!role) { $app.innerHTML = `<div class="page"><p class="err">Dit spel is al vol.</p><a class="btn" href="./">Terug</a></div>`; return; }
+  if ((g.v || 1) !== RULES_VERSION) { $app.innerHTML = `<div class="page"><p class="err">Dit spel is begonnen met een oudere versie van Vakwerk en kan niet verder. Begin een nieuw spel.</p><a class="btn" href="./">Nieuw spel</a></div>`; return; }
   unsub = backend.subscribe(c, onGame);
 }
 
@@ -188,6 +188,8 @@ function notifyTurn(phase) {
 }
 
 // ---------- weergave spel ----------
+const ITEM_LABEL = { card: 'kaart', leftover: 'restkaart', single: 'los vakje', bonus: 'bonusblokje' };
+
 function render() {
   if (!game.players.p2) return renderLobby();
   const t = currentTurn(game);
@@ -200,6 +202,8 @@ function render() {
   const oppScore = scoreSheet(sheetOf(opp).filled).total;
   const round = Math.floor(t / 2) + 1;
   const lastLog = t > 0 ? game.turns?.[t - 1]?.log?.[opp] : null;
+  const spec = view === 'me' ? currentItemSpec() : null;
+  const showCards = phase !== 'place';
 
   $app.innerHTML = `
   <header class="bar">
@@ -213,16 +217,19 @@ function render() {
     <button class="score ${view === 'opp' ? 'on' : ''}" data-view="opp"><b>${esc(oppName())}</b><span>${oppScore}</span></button>
   </div>
   ${lastLog ? `<div class="lastlog">${esc(oppName())}: ${esc(lastLog)}</div>` : ''}
-  <section class="table">
+  ${showCards ? `<section class="table">
     <div class="status">${statusText(phase, t)}</div>
     <div class="cards">${revealed(game.seed, t).map((c, i) => cardHtml(c, i, t, phase)).join('')}</div>
-    ${actionsHtml(phase, t)}
-  </section>
+  </section>` : ''}
   ${view === 'opp' ? `<div class="viewing">Je bekijkt het blad van ${esc(oppName())}. <button class="link" data-view="me">Terug naar jouw blad</button></div>` : ''}
-  <main class="sheet ${view === 'opp' ? 'readonly' : ''}">${ZONES.map(z => zoneHtml(z, shown)).join('')}
+  <main class="sheet ${view === 'opp' ? 'readonly' : ''} ${spec ? 'placing' : ''}">
+    ${ZONES.map(z => zoneHtml(z, shown, spec)).join('')}
+    ${coinTrackHtml(shown.coins)}
     <div class="total-row">Laagste gebied telt dubbel: <b>+${scoreSheet(shown.filled).lowest}</b> · Totaal <b>${scoreSheet(shown.filled).total}</b></div>
   </main>
-  <footer class="foot"><button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>`;
+  <footer class="foot"><button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>
+  ${phase === 'place' && view === 'me' ? dockHtml(t) : ''}`;
+  document.body.classList.toggle('docked', phase === 'place' && view === 'me');
   bind();
 }
 
@@ -230,24 +237,25 @@ function statusText(phase, t) {
   const opp = esc(oppName());
   const first = starterOf(t) === role;
   switch (phase) {
-    case 'pick': return first ? '<b>Jij kiest eerst.</b> Tik op een kaart.' : `<b>${opp} heeft gekozen.</b> Kies jij nu een kaart.`;
+    case 'pick': return first ? '<b>Jij kiest eerst.</b> Tik op een kaart.' : `<b>${opp} heeft gekozen.</b> Tik op een kaart.`;
     case 'wait-pick': return `${opp} kiest eerst een kaart…`;
     case 'wait-done': return `Klaar! Wachten tot ${opp} klaar is…`;
-    case 'place': {
-      const item = draft.queue[0];
-      if (!item) {
-        const lo = leftoverIndex(game, t);
-        const extra = lo === null && !draft.leftoverBought ? ` De restkaart komt vrij zodra ${opp} gekozen heeft.` : '';
-        return `<b>Alles geplaatst.</b> Druk op Klaar.${extra}`;
-      }
-      const n = SHAPES[item.kind === 'single' ? 'I1' : item.card.shape].length;
-      const col = item.kind === 'single' || item.wild ? 'regenboog' : item.card.color;
-      const what = item.kind === 'single' ? 'los vakje (overal)' : item.kind === 'leftover' ? 'restkaart' : 'kaart';
-      const where = col === 'regenboog' ? 'in elk gebied' : `in het ${ADJ[col]} gebied`;
-      return `Teken je ${what}: tik <b>${n} ${n === 1 ? 'vakje' : 'vakjes'}</b> ${item.kind === 'single' ? '' : where}.`;
-    }
   }
   return '';
+}
+
+function placeText(t) {
+  const item = draft.queue[0];
+  const opp = esc(oppName());
+  if (!item) {
+    const lo = leftoverIndex(game, t);
+    const extra = lo === null && !draft.leftoverBought && draft.sheet.coins >= 3 ? ` (De restkaart komt vrij zodra ${opp} gekozen heeft.)` : '';
+    return `<b>Alles geplaatst.</b> Druk op Klaar.${extra}`;
+  }
+  const spec = currentItemSpec();
+  const n = SHAPES[spec.shape].length;
+  const where = spec.color === 'regenboog' ? 'in elk gebied' : `in het ${ADJ[spec.color]} gebied`;
+  return `Teken je ${ITEM_LABEL[item.kind]} ${where}: <b>veeg of tik ${n} ${n === 1 ? 'vakje' : 'vakjes'}</b>.`;
 }
 
 function shapeSvg(shapeName, color, size = 14) {
@@ -264,9 +272,8 @@ function cardHtml(card, i, t, phase) {
   let tag = '', cls = '';
   if (picks[role] === i) { tag = 'jij'; cls = 'mine'; }
   else if (picks[opp] === i) { tag = esc(oppName()); cls = 'taken'; }
-  else if (leftoverIndex(game, t) === i) { tag = draft?.leftoverBought ? 'gekocht' : 'rest'; cls = 'rest'; }
+  else if (leftoverIndex(game, t) === i) { tag = 'rest'; cls = 'rest'; }
   const pickable = phase === 'pick' && picks[opp] !== i;
-  if (pickable && pickChoice === i) cls += ' chosen';
   return `<button class="card ${cls} ${pickable ? 'pickable' : ''}" data-card="${i}" ${pickable ? '' : 'tabindex="-1"'}
      style="--c:${card.color === 'regenboog' ? '#999' : COLORS[card.color]}">
     <span class="card-shape">${shapeSvg(card.shape, card.color, 15)}</span>
@@ -276,49 +283,59 @@ function cardHtml(card, i, t, phase) {
   </button>`;
 }
 
-function actionsHtml(phase, t) {
-  if (phase === 'pick') {
-    return `<div class="actions"><button class="btn primary" id="pick" ${pickChoice === null ? 'disabled' : ''}>Kies deze kaart</button></div>`;
-  }
-  if (phase !== 'place') return '';
+function dockHtml(t) {
   const item = draft.queue[0];
   const coins = draft.sheet.coins;
   const lo = leftoverIndex(game, t);
+  const spec = currentItemSpec();
   const selInfo = selectionState();
   const btns = [];
   if (item) {
-    btns.push(`<button class="btn primary" id="place" ${selInfo.ok ? '' : 'disabled'}>Plaats</button>`);
     if (item.kind === 'card') {
-      if (!item.wild && item.card.color !== 'regenboog') btns.push(`<button class="btn" id="wild" ${coins >= 1 ? '' : 'disabled'}>Regenboog <small>1🪙</small></button>`);
-      btns.push(`<button class="btn" id="discard">Wegleggen <small>+2🪙</small></button>`);
+      if (!item.wild && item.card.color !== 'regenboog') btns.push(`<button class="btn" id="wild" ${coins >= 1 ? '' : 'disabled'}>🌈 Overal <small>−1🪙</small></button>`);
+      btns.push(`<button class="btn" id="discard">Weggooien <small>+2🪙</small></button>`);
     } else {
       btns.push(`<button class="btn" id="skip">Overslaan</button>`);
     }
   } else {
-    btns.push(`<button class="btn primary" id="done">Klaar</button>`);
+    btns.push(`<button class="btn primary big" id="done">Klaar ✓</button>`);
   }
-  btns.push(`<button class="btn" id="singles" ${coins >= 2 ? '' : 'disabled'}>2 losse vakjes <small>2🪙</small></button>`);
-  if (lo !== null && !draft.leftoverBought) btns.push(`<button class="btn" id="leftover" ${coins >= 3 ? '' : 'disabled'}>Restkaart ook <small>3🪙</small></button>`);
-  btns.push(`<button class="btn ghost" id="reset">Opnieuw</button>`);
-  return `${selInfo.msg ? `<div class="selmsg ${selInfo.ok ? 'ok' : 'bad'}">${selInfo.msg}</div>` : ''}<div class="actions">${btns.join('')}</div>`;
+  if (coins >= 2) btns.push(`<button class="btn" id="singles">2 losse vakjes <small>−2🪙</small></button>`);
+  if (lo !== null && !draft.leftoverBought && coins >= 3) btns.push(`<button class="btn" id="leftover">Restkaart ook <small>−3🪙</small></button>`);
+  if (draft.log.length || draft.sheet.coins !== sheetOf(role).coins) btns.push(`<button class="btn ghost" id="reset">↺ Opnieuw</button>`);
+  const pending = draft.queue.slice(1).map(q => {
+    const s = itemSpec(q);
+    return `<span class="mini">${shapeSvg(s.shape, s.color, 9)}</span>`;
+  }).join('');
+  return `<div class="dock">
+    <div class="dock-top">
+      ${spec ? `<span class="dock-shape">${shapeSvg(spec.shape, spec.color, 13)}</span>` : ''}
+      <div class="dock-text">${selInfo.msg ? `<span class="selmsg ${selInfo.ok ? 'ok' : 'bad'}">${selInfo.msg}</span>` : placeText(t)}</div>
+      ${pending ? `<span class="pending" title="Hierna">${pending}</span>` : ''}
+    </div>
+    <div class="actions">${btns.join('')}</div>
+  </div>`;
 }
 
+function itemSpec(item) {
+  if (item.kind === 'single') return { shape: 'I1', color: 'regenboog' };
+  if (item.kind === 'bonus') return { shape: 'I2', color: item.color };
+  return { shape: item.card.shape, color: item.wild ? 'regenboog' : item.card.color };
+}
 function currentItemSpec() {
   const item = draft?.queue[0];
-  if (!item) return null;
-  if (item.kind === 'single') return { shape: 'I1', color: 'regenboog' };
-  return { shape: item.card.shape, color: item.wild ? 'regenboog' : item.card.color };
+  return item ? itemSpec(item) : null;
 }
 
 function selectionState() {
   const spec = currentItemSpec();
   if (!spec || !sel.length) return { ok: false, msg: '' };
   const need = SHAPES[spec.shape].length;
-  if (sel.length < need) return { ok: false, msg: `${sel.length} van ${need} vakjes gekozen` };
+  if (sel.length < need) return { ok: false, msg: `${sel.length} van ${need} vakjes…` };
   if (sel.length > need) return { ok: false, msg: `Te veel vakjes: kies er ${need}` };
   const zone = zoneById[sel[0][0]];
   const err = checkPlacement(zone, draft.sheet.filled, sel.map(s => [s[1], s[2]]), spec.color, spec.shape);
-  return err ? { ok: false, msg: err } : { ok: true, msg: 'Past! Druk op Plaats.' };
+  return err ? { ok: false, msg: err } : { ok: true, msg: 'Past!' };
 }
 
 function rowLabel(zone, r) {
@@ -327,12 +344,15 @@ function rowLabel(zone, r) {
   return null;
 }
 
-function zoneHtml(zone, sheet) {
+const BONUS_ICON = c => (c === 'munt' ? '🪙' : c === 'regenboog' ? '<i class="bn rb"></i>' : `<i class="bn" style="--bc:${COLORS[c]}"></i>`);
+
+function zoneHtml(zone, sheet, spec) {
   const zf = sheet.filled[zone.id] || {};
   const R = zone.map.length, C = zone.map[0].length;
   const pts = scoreZone(zone, sheet.filled);
   const hasLabels = rowLabel(zone, 0) !== null;
   const fresh = view === 'me' && draft ? (draft.fresh[zone.id] || {}) : {};
+  const target = spec && (spec.color === 'regenboog' || spec.color === zone.color);
   let cells = '';
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
@@ -347,99 +367,179 @@ function zoneHtml(zone, sheet) {
       let inner = '';
       if (cell.stone) inner = '<i class="stone"></i>';
       else if (cell.gate) inner = '<i class="gate">⛩</i>';
-      else if (cell.coin) inner = '<i class="coin">🪙</i>';
-      if (zone.id === 'park' && r === 3 && c === 3 && !zf[k]) inner = '<i class="centre">✦</i>';
+      else if (cell.bonus) inner = `<i class="bonus">${BONUS_ICON(cell.bonus)}</i>`;
+      if (zone.centre && r === zone.centre[0] && c === zone.centre[1] && !zf[k]) inner = '<i class="centre">✦</i>';
       let style = '';
       if (zone.id === 'wijken') {
         const reg = zone.map[r][c];
         const edge = (rr, cc) => zone.map[rr]?.[cc] !== reg;
         const sh = [];
         if (edge(r - 1, c)) sh.push('inset 0 3px 0 0 var(--wall)');
-        if (r === R - 1) sh.push('inset 0 -3px 0 0 var(--wall)');
+        if (r === R - 1 || zone.map[r + 1][c] === '#') sh.push('inset 0 -3px 0 0 var(--wall)');
         if (edge(r, c - 1)) sh.push('inset 3px 0 0 0 var(--wall)');
-        if (c === C - 1) sh.push('inset -3px 0 0 0 var(--wall)');
+        if (c === C - 1 || zone.map[r][c + 1] === '#') sh.push('inset -3px 0 0 0 var(--wall)');
         if (sh.length) style = `style="box-shadow:${sh.join(',')}"`;
+        const first = [...zone.map.join('')].indexOf(reg);
+        if (first === r * C + c && !zf[k] && !cell.bonus) inner = `<i class="regpts">${zone.regionPoints[reg]}</i>`;
       }
-      cells += `<button class="${cls.join(' ')}" data-z="${zone.id}" data-r="${r}" data-c="${c}" ${style}>${inner}</button>`;
+      cells += `<span class="${cls.join(' ')}" data-z="${zone.id}" data-r="${r}" data-c="${c}" ${style}>${inner}</span>`;
     }
     if (hasLabels) cells += `<span class="rowlabel">${rowLabel(zone, r)}</span>`;
   }
-  return `<section class="zone" style="--zc:${COLORS[zone.color]}">
+  let foot = '';
+  if (zone.id === 'paden') foot = `<div class="ptable">${zone.stonePoints.map((p, n) => (n >= 2 ? `<span><small>${n}</small>${p}</span>` : '')).join('')}</div>`;
+  if (zone.id === 'park') foot = `<div class="ptable">${zone.gatePoints.map((p, n) => (n >= 1 ? `<span><small>${n}⛩</small>${p}</span>` : '')).join('')}</div>`;
+  return `<section class="zone ${spec ? (target ? 'target' : 'dim') : ''}" id="zone-${zone.id}" style="--zc:${COLORS[zone.color]}">
     <div class="zone-head"><span>${zone.icon} ${zone.name}</span><b>${pts}</b></div>
     <p class="hint">${zone.hint}</p>
-    <div class="grid" style="grid-template-columns:repeat(${C}, var(--cs))${hasLabels ? ' 2em' : ''}">${cells}</div>
+    <div class="grid" data-zone="${zone.id}" style="grid-template-columns:repeat(${C}, var(--cs))${hasLabels ? ' 2em' : ''}">${cells}</div>
+    ${foot}
   </section>`;
+}
+
+function coinTrackHtml(n) {
+  return `<section class="cointrack"><div class="zone-head"><span>🪙 Munten</span><b>${n}</b></div>
+    <div class="coins-row">${Array.from({ length: COIN_TRACK }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</div>
+    <p class="hint">1🪙 vorm wordt regenboog · 2🪙 twee losse vakjes · 3🪙 restkaart ook tekenen</p></section>`;
 }
 
 function bind() {
   $app.querySelectorAll('[data-view]').forEach(b => (b.onclick = () => { view = b.dataset.view; sel = []; render(); }));
-  $app.querySelectorAll('.card.pickable').forEach(b => (b.onclick = () => { pickChoice = Number(b.dataset.card); render(); }));
+  $app.querySelectorAll('.card.pickable').forEach(b => (b.onclick = () => doPick(Number(b.dataset.card))));
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
-  on('pick', doPick);
-  on('place', doPlace);
   on('wild', () => { draft.sheet.coins -= 1; draft.queue[0].wild = true; draft.log.push('maakte regenboog'); sel = []; render(); });
-  on('discard', () => { draft.sheet.coins += 2; draft.queue.shift(); draft.log.push('legde de kaart weg (+2🪙)'); sel = []; render(); });
-  on('skip', () => { draft.queue.shift(); sel = []; render(); });
-  on('singles', () => { draft.sheet.coins -= 2; draft.queue.push({ kind: 'single' }, { kind: 'single' }); render(); });
+  on('discard', () => { draft.sheet.coins += 2; draft.queue.shift(); draft.log.push('gooide de kaart weg (+2🪙)'); sel = []; render(); focusTarget(); });
+  on('skip', () => { draft.queue.shift(); sel = []; render(); focusTarget(); });
+  on('singles', () => { draft.sheet.coins -= 2; draft.queue.push({ kind: 'single' }, { kind: 'single' }); render(); if (draft.queue.length === 2) focusTarget(); });
   on('leftover', () => {
     const t = draft.turn;
     draft.sheet.coins -= 3; draft.leftoverBought = true;
     draft.queue.push({ kind: 'leftover', card: revealed(game.seed, t)[leftoverIndex(game, t)], wild: false });
-    render();
+    render(); if (draft.queue.length === 1) focusTarget();
   });
-  on('reset', () => { draft = freshDraft(draft.turn); sel = []; render(); });
+  on('reset', () => { draft = freshDraft(draft.turn); sel = []; render(); focusTarget(); });
   on('done', doDone);
   on('rules', showRules);
   on('share', shareLink);
   on('bell', askNotify);
   if (view === 'me' && draft?.queue[0]) {
-    $app.querySelectorAll('.sheet .cell:not(.void)').forEach(b => (b.onclick = () => tapCell(b.dataset.z, +b.dataset.r, +b.dataset.c)));
+    $app.querySelectorAll('.zone.target .grid').forEach(bindPaint);
   }
 }
 
-function tapCell(z, r, c) {
-  if (draft.sheet.filled[z]?.[key(r, c)]) return;
-  if (sel.length && sel[0][0] !== z) sel = [];
-  const i = sel.findIndex(s => s[1] === r && s[2] === c);
-  if (i >= 0) sel.splice(i, 1); else sel.push([z, r, c]);
-  render();
+// Vegen of tikken om vakjes te kiezen. Tijdens het vegen tekenen we alleen de klassen bij;
+// bij loslaten wordt gecontroleerd en (als het past) direct geplaatst.
+function bindPaint(grid) {
+  const z = grid.dataset.zone;
+  let painting = false, moved = false, startedOn = null;
+  const cellAt = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    return el?.closest?.('.cell[data-z]')?.dataset.z === z ? el.closest('.cell') : null;
+  };
+  const add = el => {
+    const r = +el.dataset.r, c = +el.dataset.c;
+    if (draft.sheet.filled[z]?.[key(r, c)]) return;
+    if (sel.some(s => s[1] === r && s[2] === c)) return;
+    sel.push([z, r, c]);
+    el.classList.add('sel');
+    updateDockMsg();
+  };
+  grid.addEventListener('pointerdown', e => {
+    const el = cellAt(e.clientX, e.clientY);
+    if (!el) return;
+    e.preventDefault();
+    const r = +el.dataset.r, c = +el.dataset.c;
+    if (draft.sheet.filled[z]?.[key(r, c)]) return;
+    painting = true; moved = false; startedOn = el;
+    const spec = currentItemSpec();
+    const need = SHAPES[spec.shape].length;
+    const i = sel.findIndex(s => s[1] === r && s[2] === c);
+    if (sel.length && (sel[0][0] !== z || sel.length >= need)) {
+      // nieuwe poging: oude selectie wissen (tik op een geselecteerd vakje haalt het weg)
+      if (i >= 0 && sel[0][0] === z) { sel.splice(i, 1); el.classList.remove('sel'); updateDockMsg(); painting = false; return; }
+      sel = []; $app.querySelectorAll('.cell.sel').forEach(x => x.classList.remove('sel'));
+    } else if (i >= 0) { sel.splice(i, 1); el.classList.remove('sel'); updateDockMsg(); painting = false; return; }
+    add(el);
+    grid.setPointerCapture?.(e.pointerId);
+  });
+  grid.addEventListener('pointermove', e => {
+    if (!painting) return;
+    const el = cellAt(e.clientX, e.clientY);
+    if (el && el !== startedOn) { moved = true; add(el); }
+  });
+  const end = () => {
+    if (!painting) return;
+    painting = false;
+    finishSelection();
+  };
+  grid.addEventListener('pointerup', end);
+  grid.addEventListener('pointercancel', end);
 }
 
-async function doPick() {
+function updateDockMsg() {
+  const el = document.querySelector('.dock-text');
+  if (!el) return;
+  const st = selectionState();
+  el.innerHTML = st.msg ? `<span class="selmsg ${st.ok ? 'ok' : 'bad'}">${st.msg}</span>` : placeText(draft.turn);
+}
+
+function finishSelection() {
+  const st = selectionState();
+  if (st.ok) return doPlace();
+  updateDockMsg();
+  if (st.msg && sel.length >= SHAPES[currentItemSpec().shape].length) navigator.vibrate?.(40);
+}
+
+function focusTarget() {
+  const spec = currentItemSpec();
+  if (!spec) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  const z = spec.color === 'regenboog' ? null : ZONES.find(zz => zz.color === spec.color);
+  if (!z) return;
+  document.getElementById('zone-' + z.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function doPick(i) {
   const t = currentTurn(game);
-  const card = revealed(game.seed, t)[pickChoice];
+  const card = revealed(game.seed, t)[i];
   const coins = sheetOf(role).coins + (card.coin ? 1 : 0);
-  const i = pickChoice;
-  pickChoice = null;
   await backend.update(code, { [`turns/${t}/picks/${role}`]: i, [`sheets/${role}/coins`]: coins });
   if (card.coin) toast('+1 munt voor de munt op de kaart');
+  requestAnimationFrame(focusTarget);
 }
 
 function doPlace() {
-  const st = selectionState();
-  if (!st.ok) return;
   const z = sel[0][0];
   const zone = zoneById[z];
   draft.sheet.filled[z] = draft.sheet.filled[z] || {};
   draft.fresh[z] = draft.fresh[z] || {};
-  let gained = 0;
+  const gains = [];
+  const extra = [];
   for (const [, r, c] of sel) {
     draft.sheet.filled[z][key(r, c)] = 1;
     draft.fresh[z][key(r, c)] = 1;
-    if (zoneCell(zone, r, c).coin) gained++;
+    const b = zoneCell(zone, r, c).bonus;
+    if (b === 'munt') { draft.sheet.coins += 1; gains.push('+1 munt'); }
+    else if (b === 'regenboog') { extra.push({ kind: 'single' }); gains.push('+1 los vakje'); }
+    else if (b) { extra.push({ kind: 'bonus', color: b }); gains.push(`+ blokje in ${zoneByColor(b).name}`); }
   }
-  draft.sheet.coins += gained;
   const item = draft.queue.shift();
-  draft.log.push(item.kind === 'single' ? `los vakje in ${zone.name}` : `${item.kind === 'leftover' ? 'restkaart' : 'kaart'} in ${zone.name}`);
+  draft.queue.unshift(...extra);
+  draft.log.push(`${ITEM_LABEL[item.kind]} in ${zone.name}`);
   sel = [];
-  if (gained) toast(`+${gained} munt${gained > 1 ? 'en' : ''}!`);
+  navigator.vibrate?.(15);
+  if (gains.length) toast('Bonus! ' + gains.join(', '));
+  const prevZone = z;
   render();
+  const next = currentItemSpec();
+  if (next && next.color !== 'regenboog' && zoneByColor(next.color).id !== prevZone) focusTarget();
 }
+const zoneByColor = col => ZONES.find(z => z.color === col);
 
 async function doDone() {
   const t = draft.turn;
   const sheet = { coins: draft.sheet.coins, filled: draft.sheet.filled };
   const log = draft.log.join(', ') || 'deed niets';
+  window.scrollTo({ top: 0 });
   await backend.update(code, {
     [`sheets/${role}`]: sheet,
     [`turns/${t}/done/${role}`]: true,
@@ -510,5 +610,6 @@ function logoSvg(s = 64) {
   return `<svg width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">${sq(0, 0, COLORS.geel)}${sq(1, 0, COLORS.geel)}${sq(2, 1, COLORS.paars)}${sq(3, 1, COLORS.paars)}${sq(0, 2, COLORS.groen)}${sq(1, 2, COLORS.groen)}${sq(1, 3, COLORS.groen)}${sq(3, 2, COLORS.rood)}${sq(2, 3, COLORS.blauw)}${sq(3, 3, COLORS.blauw)}</svg>`;
 }
 
+window.__vk = { get draft() { return draft; }, get game() { return game; } }; // voor testen
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();
