@@ -3,6 +3,7 @@ import {
   revealed, checkPlacement, RULES_VERSION, COIN_TRACK, scoreSheet, scoreZone, currentTurn, phaseFor, starterOf, otherOf, leftoverIndex,
 } from './game.js';
 import { backend } from './net.js';
+import { botPick, botPlace } from './bot.js';
 
 const ADJ = { geel: 'gele', paars: 'paarse', rood: 'rode', groen: 'groene', blauw: 'blauwe' };
 
@@ -88,6 +89,7 @@ function renderHome() {
     <label class="field">Jouw naam<input id="name" maxlength="16" value="${esc(me.name)}" placeholder="bijv. Matthijs" autocomplete="nickname"></label>
     <label class="check"><input type="checkbox" id="hide" ${LS.get('vk_hide', true) ? 'checked' : ''}> Punten pas aan het einde tonen</label>
     <button class="btn primary big" id="new">Nieuw spel</button>
+    <button class="btn" id="solo">🤖 Oefenen tegen de computer</button>
     <div class="join">
       <input id="joincode" maxlength="6" placeholder="Code" autocapitalize="characters">
       <button class="btn" id="join">Meedoen</button>
@@ -107,6 +109,17 @@ function renderHome() {
     await backend.create(c, {
       v: RULES_VERSION, created: Date.now(), hideScores: hide, seed: Math.floor(Math.random() * 2 ** 31),
       players: { p1: { id: me.id, name: me.name } },
+      sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
+    });
+    go(c);
+  };
+  document.getElementById('solo').onclick = async () => {
+    if (!nameOk()) return;
+    const hide = document.getElementById('hide').checked; LS.set('vk_hide', hide);
+    const c = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
+    await backend.create(c, {
+      v: RULES_VERSION, created: Date.now(), hideScores: hide, solo: true, seed: Math.floor(Math.random() * 2 ** 31),
+      players: { p1: { id: me.id, name: me.name }, p2: { id: 'bot', name: 'Computer' } },
       sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
     });
     go(c);
@@ -176,6 +189,7 @@ function onGame(g) {
   if (phase !== 'place') { draft = null; sel = []; }
   if (lastPhase && lastPhase !== phase && (phase === 'pick' || phase === 'over') && game.players.p2) notifyTurn(phase);
   lastPhase = phase;
+  if (game.solo && role === 'p1') setTimeout(runBot, 0);
   document.title = (phase === 'pick' && game.players.p2 ? '● Jouw beurt · ' : '') + 'Vakwerk';
   render();
 }
@@ -244,6 +258,7 @@ function render() {
     <div class="round">Ronde ${round}/8 <span>· beurt ${t + 1}/16</span></div>
     <div class="coins" title="Munten">🪙 ${mine.coins}</div>
     <button class="icon-btn" id="bell" aria-label="Meldingen">🔔</button>
+    <button class="icon-btn newgame" id="newgame" aria-label="Nieuw spel">＋</button>
   </header>
   <div class="scores">
     <button class="score ${view === 'me' ? 'on' : ''}" data-view="me"><b>${esc(me.name || 'Jij')}</b><span>${hidden ? '?' : myScore}</span></button>
@@ -260,7 +275,7 @@ function render() {
     ${coinTrackHtml(shown.coins)}
     ${hidden ? '<div class="total-row">De punten worden aan het einde geteld 🤫</div>' : `<div class="total-row">Laagste gebied telt dubbel: <b>+${scoreSheet(shown.filled).lowest}</b> · Totaal <b>${scoreSheet(shown.filled).total}</b></div>`}
   </main>
-  <footer class="foot"><button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>
+  <footer class="foot"><button class="link" id="newgame2">Nieuw spel</button> · <button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>
   ${phase === 'place' && view === 'me' ? dockHtml(t) : ''}`;
   document.body.classList.toggle('docked', phase === 'place' && view === 'me');
   bind();
@@ -462,6 +477,9 @@ function bind() {
   on('rules', showRules);
   on('share', shareLink);
   on('bell', askNotify);
+  const toHome = () => { unsub?.(); unsub = null; game = null; draft = null; lastPhase = null; history.pushState({}, '', './'); code = null; renderHome(); };
+  on('newgame', toHome);
+  on('newgame2', toHome);
   if (view === 'me' && draft?.queue[0]) {
     $app.querySelectorAll('.zone.target .grid').forEach(bindPaint);
   }
@@ -671,12 +689,35 @@ async function rematch() {
   // de ander mag nu als eerste kiezen
   await backend.create(c, {
     v: RULES_VERSION, created: Date.now(), seed: Math.floor(Math.random() * 2 ** 31), hideScores: !!old.hideScores,
-    players: { p1: old.players.p2, p2: old.players.p1 },
+    players: old.solo ? old.players : { p1: old.players.p2, p2: old.players.p1 }, solo: !!old.solo,
     sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
     series: seriesAfter(old),
   });
   const r = await backend.transaction(code, 'next', cur => (cur ? undefined : c));
   switchGame(r.value || c);
+}
+
+let botBusy = false;
+async function runBot() {
+  if (botBusy || !game?.solo) return;
+  const t = currentTurn(game);
+  if (t >= TURNS) return;
+  const ph = phaseFor(game, 'p2');
+  const c = code;
+  botBusy = true;
+  try {
+    if (ph === 'pick') {
+      const taken = Object.values(game.turns?.[t]?.picks || {});
+      const i = botPick(game, t, taken);
+      const card = revealed(game.seed, t)[i];
+      await backend.update(c, { [`turns/${t}/picks/p2`]: i, [`sheets/p2/coins`]: (game.sheets?.p2?.coins ?? START_COINS) + (card.coin ? 1 : 0) });
+    } else if (ph === 'place' && game.turns[t].picks.p1 !== undefined) {
+      // de computer wacht met plaatsen tot jij gekozen hebt, zodat hij ook de restkaart kan kopen
+      const { sheet, log } = botPlace(game, t);
+      await backend.update(c, { 'sheets/p2': sheet, [`turns/${t}/done/p2`]: true, [`turns/${t}/log/p2`]: log });
+    }
+  } finally { botBusy = false; }
+  if (ph === 'pick' || ph === 'place') setTimeout(runBot, 0);
 }
 
 function switchGame(c) {

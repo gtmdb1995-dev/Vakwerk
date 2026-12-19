@@ -166,3 +166,5 @@ dialog.intro { text-align: center; max-width: 360px; }
 .dots i.on { background: var(--accent); }
 .intro-btns { display: flex; gap: 8px; }
 .intro-btns .btn { flex: 1; margin: 0; }
+.icon-btn.newgame { font-size: 1.3rem; font-weight: 700; color: var(--accent); }
+.join input { min-width: 0; } .join .btn { flex: none; }

@@ -1,6 +1,6 @@
 // Eenvoudige service worker: app-bestanden offline beschikbaar, netwerk eerst zodat updates direct binnenkomen.
-const CACHE = 'vakwerk-v5';
-const FILES = ['./', 'index.html', 'style.css', 'manifest.json', 'js/app.js', 'js/game.js', 'js/net.js', 'js/firebase-config.js', 'icons/icon-192.png'];
+const CACHE = 'vakwerk-v6';
+const FILES = ['./', 'index.html', 'style.css', 'manifest.json', 'js/app.js', 'js/game.js', 'js/net.js', 'js/bot.js', 'js/firebase-config.js', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
