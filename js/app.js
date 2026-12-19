@@ -4,6 +4,8 @@ import {
 } from './game.js';
 import { backend } from './net.js';
 
+const ADJ = { geel: 'gele', paars: 'paarse', rood: 'rode', groen: 'groene', blauw: 'blauwe' };
+
 // ---------- lokale gegevens ----------
 const params = new URLSearchParams(location.search);
 const LS = {
@@ -170,7 +172,7 @@ function onGame(g) {
   if (phase !== 'place') { draft = null; sel = []; }
   if (lastPhase && lastPhase !== phase && (phase === 'pick' || phase === 'over') && game.players.p2) notifyTurn(phase);
   lastPhase = phase;
-  document.title = (phase === 'pick' ? '● Jouw beurt · ' : '') + 'Vakwerk';
+  document.title = (phase === 'pick' && game.players.p2 ? '● Jouw beurt · ' : '') + 'Vakwerk';
   render();
 }
 
@@ -241,7 +243,7 @@ function statusText(phase, t) {
       const n = SHAPES[item.kind === 'single' ? 'I1' : item.card.shape].length;
       const col = item.kind === 'single' || item.wild ? 'regenboog' : item.card.color;
       const what = item.kind === 'single' ? 'los vakje (overal)' : item.kind === 'leftover' ? 'restkaart' : 'kaart';
-      const where = col === 'regenboog' ? 'in elk gebied' : `in het ${COLOR_NAMES[col]}e gebied`;
+      const where = col === 'regenboog' ? 'in elk gebied' : `in het ${ADJ[col]} gebied`;
       return `Teken je ${what}: tik <b>${n} ${n === 1 ? 'vakje' : 'vakjes'}</b> ${item.kind === 'single' ? '' : where}.`;
     }
   }
