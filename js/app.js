@@ -278,6 +278,7 @@ function render() {
   <footer class="foot"><button class="link" id="newgame2">Nieuw spel</button> · <button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>
   ${phase === 'place' && view === 'me' ? dockHtml(t) : ''}`;
   document.body.classList.toggle('docked', phase === 'place' && view === 'me');
+  fitDock();
   bind();
   showIntro();
 }
@@ -548,12 +549,28 @@ function finishSelection() {
   if (st.msg && sel.length >= SHAPES[currentItemSpec().shape].length) navigator.vibrate?.(40);
 }
 
+// Ruimte onder het blad = hoogte van de knoppenbalk, zodat je altijd tot de onderste rij kunt scrollen.
+function fitDock() {
+  const dock = document.querySelector('.dock');
+  $app.style.paddingBottom = dock ? `${dock.offsetHeight + 24}px` : '';
+}
+const dockHeight = () => document.querySelector('.dock')?.offsetHeight || 0;
+
 function focusTarget() {
   const spec = currentItemSpec();
   if (!spec) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
   const z = spec.color === 'regenboog' ? null : ZONES.find(zz => zz.color === spec.color);
   if (!z) return;
-  document.getElementById('zone-' + z.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const el = document.getElementById('zone-' + z.id);
+  if (!el) return;
+  const header = document.querySelector('.bar')?.offsetHeight || 0;
+  const r = el.getBoundingClientRect();
+  const room = window.innerHeight - header - dockHeight();
+  let top;
+  if (r.height <= room) top = r.top + window.scrollY - header - 8;
+  else if (z.id === 'toren') top = r.bottom + window.scrollY - header - room + 8; // toren: begin bij de grond
+  else top = r.top + window.scrollY - header - 8;
+  window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
 }
 
 async function doPick(i) {

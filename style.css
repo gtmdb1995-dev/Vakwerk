@@ -143,7 +143,7 @@ dialog .btn { width: 100%; margin-top: 8px; }
 .mini { display: flex; padding: 2px; background: var(--bg); border-radius: 6px; }
 .dock .actions { margin-top: 8px; }
 .dock .btn.big { flex: 1; }
-body.docked #app { padding-bottom: 190px; }
+
 body.docked #toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
 
 .check { display: flex; gap: 8px; align-items: center; justify-content: center; font-size: .95rem; }
@@ -168,3 +168,5 @@ dialog.intro { text-align: center; max-width: 360px; }
 .intro-btns .btn { flex: 1; margin: 0; }
 .icon-btn.newgame { font-size: 1.3rem; font-weight: 700; color: var(--accent); }
 .join input { min-width: 0; } .join .btn { flex: none; }
+
+.placing .zone.target { padding-left: 18px; padding-right: 18px; }
