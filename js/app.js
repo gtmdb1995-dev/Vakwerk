@@ -65,6 +65,7 @@ function freshDraft(t) {
     fresh: {},
     leftoverBought: false,
     log: [],
+    history: [],
   };
 }
 
@@ -190,6 +191,34 @@ function notifyTurn(phase) {
   }
 }
 
+
+const INTRO = [
+  ['🃏', 'Kies een kaart', 'Elke beurt liggen er 3 kaarten. Wie begint tikt er één aan, daarna kiest de ander. Kaarten met 🪙 geven een munt.'],
+  ['👆', 'Veeg je vorm', 'Veeg met je vinger over de vakjes in het gebied met dezelfde kleur. Draaien en spiegelen mag. Past hij, dan staat hij er meteen.'],
+  ['🎁', 'Bonussen en munten', 'Bedek bonusvakjes voor een munt of een extra blokje. Met munten maak je een vorm regenboog, koop je losse vakjes of de restkaart.'],
+  ['🏆', 'Scoren', 'Elk gebied telt anders: lees het grijze zinnetje erboven. Je zwakste gebied telt aan het eind dubbel, dus verdeel je vormen!'],
+];
+function showIntro(force = false) {
+  if (!force && LS.get('vk_intro_seen', false)) return;
+  LS.set('vk_intro_seen', true);
+  let i = 0;
+  const d = document.createElement('dialog');
+  d.className = 'intro';
+  const draw = () => {
+    const [icon, title, text] = INTRO[i];
+    d.innerHTML = `<div class="intro-icon">${icon}</div><h2>${title}</h2><p>${text}</p>
+      <div class="dots">${INTRO.map((_, j) => `<i class="${j === i ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="intro-btns"><button class="btn ghost" data-a="skip">Overslaan</button>
+      <button class="btn primary" data-a="next">${i < INTRO.length - 1 ? 'Volgende' : 'Spelen!'}</button></div>`;
+    d.querySelector('[data-a=skip]').onclick = () => d.close();
+    d.querySelector('[data-a=next]').onclick = () => { if (++i >= INTRO.length) d.close(); else draw(); };
+  };
+  d.addEventListener('close', () => d.remove());
+  document.body.appendChild(d);
+  draw();
+  d.showModal();
+}
+
 // ---------- weergave spel ----------
 const ITEM_LABEL = { card: 'kaart', leftover: 'restkaart', single: 'los vakje', bonus: 'bonusblokje' };
 
@@ -235,6 +264,7 @@ function render() {
   ${phase === 'place' && view === 'me' ? dockHtml(t) : ''}`;
   document.body.classList.toggle('docked', phase === 'place' && view === 'me');
   bind();
+  showIntro();
 }
 
 function statusText(phase, t) {
@@ -306,7 +336,7 @@ function dockHtml(t) {
   }
   if (coins >= 2) btns.push(`<button class="btn" id="singles">2 losse vakjes <small>−2🪙</small></button>`);
   if (lo !== null && !draft.leftoverBought && coins >= 3) btns.push(`<button class="btn" id="leftover">Restkaart ook <small>−3🪙</small></button>`);
-  if (draft.log.length || draft.sheet.coins !== sheetOf(role).coins) btns.push(`<button class="btn ghost" id="reset">↺ Opnieuw</button>`);
+  if (draft.history.length) btns.push(`<button class="btn ghost" id="undo">↶ Terug</button>`);
   const pending = draft.queue.slice(1).map(q => {
     const s = itemSpec(q);
     return `<span class="mini">${shapeSvg(s.shape, s.color, 9)}</span>`;
@@ -411,17 +441,23 @@ function bind() {
   $app.querySelectorAll('[data-view]').forEach(b => (b.onclick = () => { view = b.dataset.view; sel = []; render(); }));
   $app.querySelectorAll('.card.pickable').forEach(b => (b.onclick = () => doPick(Number(b.dataset.card))));
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
-  on('wild', () => { draft.sheet.coins -= 1; draft.queue[0].wild = true; draft.log.push('maakte regenboog'); sel = []; render(); });
-  on('discard', () => { draft.sheet.coins += 2; draft.queue.shift(); draft.log.push('gooide de kaart weg (+2🪙)'); sel = []; render(); focusTarget(); });
-  on('skip', () => { draft.queue.shift(); sel = []; render(); focusTarget(); });
-  on('singles', () => { draft.sheet.coins -= 2; draft.queue.push({ kind: 'single' }, { kind: 'single' }); render(); if (draft.queue.length === 2) focusTarget(); });
+  on('wild', () => { snap(); draft.sheet.coins -= 1; draft.queue[0].wild = true; draft.log.push('maakte regenboog'); sel = []; render(); });
+  on('discard', () => { snap(); draft.sheet.coins += 2; draft.queue.shift(); draft.log.push('gooide de kaart weg (+2🪙)'); sel = []; render(); focusTarget(); });
+  on('skip', () => { snap(); draft.queue.shift(); sel = []; render(); focusTarget(); });
+  on('singles', () => { snap(); draft.sheet.coins -= 2; draft.queue.push({ kind: 'single' }, { kind: 'single' }); render(); if (draft.queue.length === 2) focusTarget(); });
   on('leftover', () => {
     const t = draft.turn;
+    snap();
     draft.sheet.coins -= 3; draft.leftoverBought = true;
     draft.queue.push({ kind: 'leftover', card: revealed(game.seed, t)[leftoverIndex(game, t)], wild: false });
     render(); if (draft.queue.length === 1) focusTarget();
   });
-  on('reset', () => { draft = freshDraft(draft.turn); sel = []; render(); focusTarget(); });
+  on('undo', () => {
+    const prev = draft.history.pop();
+    if (!prev) return;
+    Object.assign(draft, JSON.parse(prev));
+    sel = []; render(); focusTarget();
+  });
   on('done', doDone);
   on('rules', showRules);
   on('share', shareLink);
@@ -511,7 +547,13 @@ async function doPick(i) {
   requestAnimationFrame(focusTarget);
 }
 
+function snap() {
+  const { history, ...rest } = draft;
+  draft.history.push(JSON.stringify(rest));
+}
+
 function doPlace() {
+  snap();
   const z = sel[0][0];
   const zone = zoneById[z];
   draft.sheet.filled[z] = draft.sheet.filled[z] || {};
@@ -564,26 +606,83 @@ function renderLobby() {
   document.getElementById('share').onclick = shareLink;
 }
 
+function seriesAfter(g) {
+  const ids = [g.players.p1.id, g.players.p2.id];
+  const s = { ...(g.series || {}) };
+  ids.forEach(id => (s[id] = s[id] || 0));
+  const a = scoreSheet(sheetOf('p1').filled).total, b = scoreSheet(sheetOf('p2').filled).total;
+  if (a > b) s[ids[0]]++; else if (b > a) s[ids[1]]++;
+  return s;
+}
+
+let endAnimated = {};
 function renderEnd() {
   hidden = false;
-  const a = scoreSheet(sheetOf(role).filled), b = scoreSheet(sheetOf(otherOf(role)).filled);
+  const opp = otherOf(role);
+  const a = scoreSheet(sheetOf(role).filled), b = scoreSheet(sheetOf(opp).filled);
   const res = a.total > b.total ? '🎉 Jij wint!' : a.total < b.total ? `${esc(oppName())} wint!` : 'Gelijkspel!';
-  const row = (z) => `<tr><td>${z.icon} ${z.name}</td><td>${a.zones[z.id]}</td><td>${b.zones[z.id]}</td></tr>`;
+  const seenKey = 'vk_seen_end_' + code;
+  const animate = !LS.get(seenKey, false) && !endAnimated[code];
+  endAnimated[code] = true;
+  LS.set(seenKey, true);
+  const step = 0.7;
+  let i = 0;
+  const d = () => (animate ? `style="animation-delay:${(i++ * step).toFixed(1)}s"` : '');
+  const row = z => `<tr class="${animate ? 'reveal' : ''}" ${d()}><td>${z.icon} ${z.name}</td><td>${a.zones[z.id]}</td><td>${b.zones[z.id]}</td></tr>`;
+  const rows = ZONES.map(row).join('');
+  const low = `<tr class="${animate ? 'reveal' : ''}" ${d()}><td>Laagste dubbel</td><td>${a.lowest}</td><td>${b.lowest}</td></tr>`;
+  const tot = `<tr class="tot ${animate ? 'reveal' : ''}" ${d()}><td>Totaal</td><td>${a.total}</td><td>${b.total}</td></tr>`;
+  const head = `<h1 class="${animate ? 'reveal big-reveal' : ''}" ${d()}>${res}</h1>`;
+  const s = seriesAfter(game);
+  const myWins = s[me.id] || 0, oppWins = s[game.players[opp].id] || 0;
+  const played = (game.series ? Object.values(game.series).reduce((x, y) => x + y, 0) : 0) + 1;
+  const seriesHtml = myWins + oppWins > 0 || played > 1
+    ? `<div class="series ${animate ? 'reveal' : ''}" ${animate ? `style="animation-delay:${(i * step).toFixed(1)}s"` : ''}>Stand: <b>${esc(me.name)} ${myWins}</b> – <b>${oppWins} ${esc(oppName())}</b></div>` : '';
   $app.innerHTML = `<div class="page end">
-    <h1>${res}</h1>
+    ${animate ? '<p class="sub counting">De punten worden geteld…</p>' : ''}
+    ${head}
     <table class="final"><tr><th></th><th>${esc(me.name)}</th><th>${esc(oppName())}</th></tr>
-      ${ZONES.map(row).join('')}
-      <tr><td>Laagste dubbel</td><td>${a.lowest}</td><td>${b.lowest}</td></tr>
-      <tr class="tot"><td>Totaal</td><td>${a.total}</td><td>${b.total}</td></tr></table>
+      ${rows}${low}${tot}</table>
+    ${seriesHtml}
+    ${game.next ? `<button class="btn primary big" id="next">▶ Volgende potje spelen</button>` : `<button class="btn primary big" id="rematch">Nog een potje tegen ${esc(oppName())}</button>`}
     <div class="scores">
       <button class="score ${view === 'me' ? 'on' : ''}" data-view="me"><b>Mijn blad</b></button>
       <button class="score ${view === 'opp' ? 'on' : ''}" data-view="opp"><b>Blad ${esc(oppName())}</b></button>
     </div>
-    <main class="sheet readonly">${ZONES.map(z => zoneHtml(z, view === 'me' ? sheetOf(role) : sheetOf(otherOf(role)))).join('')}</main>
-    <button class="btn primary big" id="again">Nieuw spel</button>
+    <main class="sheet readonly">${ZONES.map(z => zoneHtml(z, view === 'me' ? sheetOf(role) : sheetOf(opp))).join('')}</main>
+    <button class="btn" id="again">Ander nieuw spel</button>
   </div>`;
+  if (animate) {
+    const total = i * step + 0.4;
+    // headline van de winnaar pas als laatste; daarna even trillen
+    setTimeout(() => { document.querySelector('.counting')?.remove(); navigator.vibrate?.([60, 60, 120]); }, total * 1000);
+  }
   $app.querySelectorAll('[data-view]').forEach(btn => (btn.onclick = () => { view = btn.dataset.view; renderEnd(); }));
-  document.getElementById('again').onclick = () => { history.pushState({}, '', './'); code = null; unsub?.(); renderHome(); };
+  document.getElementById('again').onclick = () => { history.pushState({}, '', './'); code = null; unsub?.(); unsub = null; renderHome(); };
+  const nx = document.getElementById('next');
+  if (nx) nx.onclick = () => switchGame(game.next);
+  const rm = document.getElementById('rematch');
+  if (rm) rm.onclick = rematch;
+}
+
+async function rematch() {
+  const old = game;
+  const c = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
+  // de ander mag nu als eerste kiezen
+  await backend.create(c, {
+    v: RULES_VERSION, created: Date.now(), seed: Math.floor(Math.random() * 2 ** 31), hideScores: !!old.hideScores,
+    players: { p1: old.players.p2, p2: old.players.p1 },
+    sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
+    series: seriesAfter(old),
+  });
+  const r = await backend.transaction(code, 'next', cur => (cur ? undefined : c));
+  switchGame(r.value || c);
+}
+
+function switchGame(c) {
+  unsub?.(); unsub = null;
+  game = null; role = null; draft = null; lastPhase = null; view = 'me';
+  go(c);
 }
 
 function shareUrl() {
@@ -615,6 +714,6 @@ function logoSvg(s = 64) {
   return `<svg width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">${sq(0, 0, COLORS.geel)}${sq(1, 0, COLORS.geel)}${sq(2, 1, COLORS.paars)}${sq(3, 1, COLORS.paars)}${sq(0, 2, COLORS.groen)}${sq(1, 2, COLORS.groen)}${sq(1, 3, COLORS.groen)}${sq(3, 2, COLORS.rood)}${sq(2, 3, COLORS.blauw)}${sq(3, 3, COLORS.blauw)}</svg>`;
 }
 
-window.__vk = { get draft() { return draft; }, get game() { return game; } }; // voor testen
+window.__vk = { get draft() { return draft; }, get game() { return game; }, intro: () => showIntro(true) }; // voor testen
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();
