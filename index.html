@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Vakwerk</title>
+  <meta name="theme-color" content="#F6F1E7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Vakwerk">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="rb" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#E8AE1C"/><stop offset=".25" stop-color="#DB4B45"/>
+        <stop offset=".5" stop-color="#8B5CC9"/><stop offset=".75" stop-color="#3479D1"/><stop offset="1" stop-color="#3E9E62"/>
+      </linearGradient>
+    </defs>
+  </svg>
+  <div id="app"></div>
+  <div id="toast" role="status"></div>
+  <div class="offline-banner">Geen verbinding… je zetten worden verstuurd zodra je weer online bent.</div>
+
+  <dialog id="rules-dlg">
+    <form method="dialog">
+      <h2>Spelregels</h2>
+      <p><b>Doel:</b> de meeste punten op je blad. Je laagste gebied telt aan het eind dubbel, dus spreid je een beetje.</p>
+      <h3>Een beurt</h3>
+      <ol>
+        <li>Er liggen 3 vormkaarten open. Wie begint kiest er één, daarna kiest de ander.</li>
+        <li>Teken je vorm in het gebied met dezelfde kleur door de vakjes aan te tikken. Draaien en spiegelen mag. Regenboogvormen mogen overal.</li>
+        <li>Behalve in <b>Wijken</b> moet een vorm een dik startvakje bedekken of aansluiten op wat er al staat.</li>
+        <li>Of leg de kaart weg voor <b>2 munten</b>.</li>
+        <li>Druk op <b>Klaar</b>. Om de beurt mag je als eerste kiezen. Er zijn 8 rondes (16 beurten).</li>
+      </ol>
+      <h3>Munten 🪙</h3>
+      <p>Je begint met 1 munt. Je krijgt munten van kaarten met een munt, door een kaart weg te leggen, en door een muntvakje te bedekken.</p>
+      <ul>
+        <li><b>1 munt:</b> maak je vorm regenboog (mag in elk gebied).</li>
+        <li><b>2 munten:</b> teken 2 losse vakjes, in welk gebied je wilt.</li>
+        <li><b>3 munten:</b> teken ook de overgebleven kaart (als beide spelers gekozen hebben).</li>
+      </ul>
+      <h3>De gebieden</h3>
+      <ul>
+        <li>🌾 <b>Akker:</b> elke volle rij geeft de punten rechts ervan.</li>
+        <li>🪨 <b>Paden:</b> tel de stenen in je grootste verbonden groep.</li>
+        <li>🏘️ <b>Wijken:</b> leg overal. Een volle wijk geeft punten gelijk aan het aantal vakjes.</li>
+        <li>🌳 <b>Park:</b> groei vanaf het midden ✦. Elke poort ⛩ die met het midden verbonden is telt.</li>
+        <li>🗼 <b>Toren:</b> bouw omhoog. Je hoogst bereikte verdieping met een getal telt.</li>
+      </ul>
+      <p>Speel je tegelijk, dan zie je alles live. Heb je even geen tijd, dan kun je later verder: het spel onthoudt waar je was.</p>
+      <button class="btn primary">Begrepen</button>
+    </form>
+  </dialog>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

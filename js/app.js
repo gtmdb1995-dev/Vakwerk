@@ -1,0 +1,512 @@
+import {
+  ZONES, zoneById, zoneCell, key, unkey, COLORS, COLOR_NAMES, SHAPES, CARDS, TURNS, START_COINS,
+  revealed, checkPlacement, scoreSheet, scoreZone, currentTurn, phaseFor, starterOf, otherOf, leftoverIndex,
+} from './game.js';
+import { backend } from './net.js';
+
+// ---------- lokale gegevens ----------
+const params = new URLSearchParams(location.search);
+const LS = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+};
+const idKey = 'vk_me_' + (params.get('as') || ''); // ?as=... alleen voor testen
+let me = LS.get(idKey, null);
+if (!me) { me = { id: crypto.randomUUID().slice(0, 12), name: '' }; LS.set(idKey, me); }
+const saveMe = () => LS.set(idKey, me);
+
+function rememberGame(code, opp) {
+  const list = LS.get('vk_games', []).filter(g => g.code !== code);
+  list.unshift({ code, opp: opp || '', at: Date.now() });
+  LS.set('vk_games', list.slice(0, 10));
+}
+
+const $app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+// ---------- toestand ----------
+let code = (params.get('g') || '').toUpperCase() || null;
+let game = null;
+let role = null;          // 'p1' | 'p2' | null
+let draft = null;         // lokale beurt: wordt pas bij "Klaar" verstuurd
+let sel = [];             // geselecteerde vakjes [zoneId, r, c]
+let pickChoice = null;
+let view = 'me';
+let unsub = null;
+let lastPhase = null;
+let toastTimer = null;
+let online = true;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+const oppName = () => game?.players?.[otherOf(role)]?.name || 'je tegenstander';
+const sheetOf = p => {
+  const s = game?.sheets?.[p] || {};
+  return { filled: s.filled || {}, coins: s.coins ?? START_COINS };
+};
+const clone = o => JSON.parse(JSON.stringify(o));
+
+function freshDraft(t) {
+  const s = sheetOf(role);
+  const pickIdx = game.turns?.[t]?.picks?.[role];
+  const card = revealed(game.seed, t)[pickIdx];
+  return {
+    turn: t,
+    sheet: clone(s),
+    queue: [{ kind: 'card', card, wild: false }],
+    fresh: {},
+    leftoverBought: false,
+    log: [],
+  };
+}
+
+// ---------- start ----------
+async function boot() {
+  try { await backend.init(); } catch (e) { console.error(e); $app.innerHTML = `<div class="page"><p class="err">Kan geen verbinding maken met de spelserver.</p></div>`; return; }
+  if (backend.onConnection) backend.onConnection(c => { online = c; document.body.classList.toggle('offline', !c); });
+  if (code) openGame(code); else renderHome();
+}
+
+function renderHome() {
+  document.title = 'Vakwerk';
+  const games = LS.get('vk_games', []);
+  $app.innerHTML = `
+  <div class="page home">
+    <div class="logo">${logoSvg()}</div>
+    <h1>Vakwerk</h1>
+    <p class="sub">Kies vormen, teken ze op je blad en scoor in vijf gebieden. Voor twee spelers, waar je ook bent.</p>
+    ${backend.mode === 'local' ? '<p class="note">Testmodus: spellen staan alleen op dit apparaat.</p>' : ''}
+    <label class="field">Jouw naam<input id="name" maxlength="16" value="${esc(me.name)}" placeholder="bijv. Matthijs" autocomplete="nickname"></label>
+    <button class="btn primary big" id="new">Nieuw spel</button>
+    <div class="join">
+      <input id="joincode" maxlength="6" placeholder="Code" autocapitalize="characters">
+      <button class="btn" id="join">Meedoen</button>
+    </div>
+    ${games.length ? `<h3>Mijn spellen</h3><ul class="games">${games.map(g => `<li><a href="?g=${esc(g.code)}">${esc(g.code)}${g.opp ? ' · tegen ' + esc(g.opp) : ''}</a></li>`).join('')}</ul>` : ''}
+    <button class="link" id="rules">Spelregels</button>
+  </div>`;
+  const nameOk = () => {
+    me.name = document.getElementById('name').value.trim(); saveMe();
+    if (!me.name) { toast('Vul eerst je naam in.'); return false; }
+    return true;
+  };
+  document.getElementById('new').onclick = async () => {
+    if (!nameOk()) return;
+    const c = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
+    await backend.create(c, {
+      v: 1, created: Date.now(), seed: Math.floor(Math.random() * 2 ** 31),
+      players: { p1: { id: me.id, name: me.name } },
+      sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
+    });
+    go(c);
+  };
+  document.getElementById('join').onclick = () => {
+    if (!nameOk()) return;
+    const c = document.getElementById('joincode').value.trim().toUpperCase();
+    if (c) go(c);
+  };
+  document.getElementById('rules').onclick = showRules;
+}
+
+function go(c) {
+  const url = new URL(location.href);
+  url.searchParams.set('g', c);
+  history.pushState({}, '', url);
+  code = c;
+  openGame(c);
+}
+window.addEventListener('popstate', () => {
+  code = (new URLSearchParams(location.search).get('g') || '').toUpperCase() || null;
+  if (unsub) { unsub(); unsub = null; }
+  game = null; role = null; draft = null;
+  if (code) openGame(code); else renderHome();
+});
+
+async function openGame(c) {
+  $app.innerHTML = `<div class="page"><p>Spel laden…</p></div>`;
+  let g = await backend.get(c);
+  if (!g) { $app.innerHTML = `<div class="page"><p class="err">Spel ${esc(c)} bestaat niet.</p><a class="btn" href="./">Terug</a></div>`; return; }
+  if (g.players?.p1?.id === me.id) role = 'p1';
+  else if (g.players?.p2?.id === me.id) role = 'p2';
+  else if (!g.players?.p2) {
+    if (!me.name) {
+      const n = await askName();
+      if (!n) return;
+    }
+    const r = await backend.transaction(c, 'players/p2', cur => (cur ? undefined : { id: me.id, name: me.name }));
+    role = r.value?.id === me.id ? 'p2' : null;
+  }
+  if (!role) { $app.innerHTML = `<div class="page"><p class="err">Dit spel is al vol.</p><a class="btn" href="./">Terug</a></div>`; return; }
+  unsub = backend.subscribe(c, onGame);
+}
+
+function askName() {
+  return new Promise(res => {
+    $app.innerHTML = `<div class="page home"><div class="logo">${logoSvg()}</div><h1>Vakwerk</h1>
+      <p class="sub">Je bent uitgenodigd voor een spelletje!</p>
+      <label class="field">Jouw naam<input id="name" maxlength="16" placeholder="Je naam" autocomplete="nickname"></label>
+      <button class="btn primary big" id="ok">Meedoen</button></div>`;
+    document.getElementById('ok').onclick = () => {
+      const n = document.getElementById('name').value.trim();
+      if (!n) { toast('Vul je naam in.'); return; }
+      me.name = n; saveMe(); res(n);
+    };
+  });
+}
+
+function onGame(g) {
+  if (!g) return;
+  game = g;
+  rememberGame(code, game.players?.[otherOf(role)]?.name);
+  const t = currentTurn(game);
+  const phase = phaseFor(game, role);
+  if (phase === 'place' && (!draft || draft.turn !== t)) { draft = freshDraft(t); sel = []; }
+  if (phase !== 'place') { draft = null; sel = []; }
+  if (lastPhase && lastPhase !== phase && (phase === 'pick' || phase === 'over') && game.players.p2) notifyTurn(phase);
+  lastPhase = phase;
+  document.title = (phase === 'pick' ? '● Jouw beurt · ' : '') + 'Vakwerk';
+  render();
+}
+
+function notifyTurn(phase) {
+  const msg = phase === 'over' ? 'Het spel is afgelopen!' : 'Jij bent aan de beurt in Vakwerk.';
+  navigator.vibrate?.(120);
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    navigator.serviceWorker?.getRegistration().then(reg => {
+      if (reg) reg.showNotification('Vakwerk', { body: msg, icon: 'icons/icon-192.png', tag: 'vakwerk-' + code });
+      else new Notification('Vakwerk', { body: msg });
+    });
+  }
+}
+
+// ---------- weergave spel ----------
+function render() {
+  if (!game.players.p2) return renderLobby();
+  const t = currentTurn(game);
+  if (t >= TURNS) return renderEnd();
+  const phase = phaseFor(game, role);
+  const opp = otherOf(role);
+  const mine = draft ? draft.sheet : sheetOf(role);
+  const shown = view === 'me' ? mine : sheetOf(opp);
+  const myScore = scoreSheet(mine.filled).total;
+  const oppScore = scoreSheet(sheetOf(opp).filled).total;
+  const round = Math.floor(t / 2) + 1;
+  const lastLog = t > 0 ? game.turns?.[t - 1]?.log?.[opp] : null;
+
+  $app.innerHTML = `
+  <header class="bar">
+    <a href="./" class="home-btn" aria-label="Menu">${logoSvg(22)}</a>
+    <div class="round">Ronde ${round}/8 <span>· beurt ${t + 1}/16</span></div>
+    <div class="coins" title="Munten">🪙 ${mine.coins}</div>
+    <button class="icon-btn" id="bell" aria-label="Meldingen">🔔</button>
+  </header>
+  <div class="scores">
+    <button class="score ${view === 'me' ? 'on' : ''}" data-view="me"><b>${esc(me.name || 'Jij')}</b><span>${myScore}</span></button>
+    <button class="score ${view === 'opp' ? 'on' : ''}" data-view="opp"><b>${esc(oppName())}</b><span>${oppScore}</span></button>
+  </div>
+  ${lastLog ? `<div class="lastlog">${esc(oppName())}: ${esc(lastLog)}</div>` : ''}
+  <section class="table">
+    <div class="status">${statusText(phase, t)}</div>
+    <div class="cards">${revealed(game.seed, t).map((c, i) => cardHtml(c, i, t, phase)).join('')}</div>
+    ${actionsHtml(phase, t)}
+  </section>
+  ${view === 'opp' ? `<div class="viewing">Je bekijkt het blad van ${esc(oppName())}. <button class="link" data-view="me">Terug naar jouw blad</button></div>` : ''}
+  <main class="sheet ${view === 'opp' ? 'readonly' : ''}">${ZONES.map(z => zoneHtml(z, shown)).join('')}
+    <div class="total-row">Laagste gebied telt dubbel: <b>+${scoreSheet(shown.filled).lowest}</b> · Totaal <b>${scoreSheet(shown.filled).total}</b></div>
+  </main>
+  <footer class="foot"><button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>`;
+  bind();
+}
+
+function statusText(phase, t) {
+  const opp = esc(oppName());
+  const first = starterOf(t) === role;
+  switch (phase) {
+    case 'pick': return first ? '<b>Jij kiest eerst.</b> Tik op een kaart.' : `<b>${opp} heeft gekozen.</b> Kies jij nu een kaart.`;
+    case 'wait-pick': return `${opp} kiest eerst een kaart…`;
+    case 'wait-done': return `Klaar! Wachten tot ${opp} klaar is…`;
+    case 'place': {
+      const item = draft.queue[0];
+      if (!item) {
+        const lo = leftoverIndex(game, t);
+        const extra = lo === null && !draft.leftoverBought ? ` De restkaart komt vrij zodra ${opp} gekozen heeft.` : '';
+        return `<b>Alles geplaatst.</b> Druk op Klaar.${extra}`;
+      }
+      const n = SHAPES[item.kind === 'single' ? 'I1' : item.card.shape].length;
+      const col = item.kind === 'single' || item.wild ? 'regenboog' : item.card.color;
+      const what = item.kind === 'single' ? 'los vakje (overal)' : item.kind === 'leftover' ? 'restkaart' : 'kaart';
+      const where = col === 'regenboog' ? 'in elk gebied' : `in het ${COLOR_NAMES[col]}e gebied`;
+      return `Teken je ${what}: tik <b>${n} ${n === 1 ? 'vakje' : 'vakjes'}</b> ${item.kind === 'single' ? '' : where}.`;
+    }
+  }
+  return '';
+}
+
+function shapeSvg(shapeName, color, size = 14) {
+  const cells = SHAPES[shapeName];
+  const R = Math.max(...cells.map(c => c[0])) + 1, C = Math.max(...cells.map(c => c[1])) + 1;
+  const fill = color === 'regenboog' ? 'url(#rb)' : COLORS[color];
+  return `<svg width="${C * size}" height="${R * size}" viewBox="0 0 ${C * size} ${R * size}">
+    ${cells.map(([r, c]) => `<rect x="${c * size + 1}" y="${r * size + 1}" width="${size - 2}" height="${size - 2}" rx="3" fill="${fill}"/>`).join('')}</svg>`;
+}
+
+function cardHtml(card, i, t, phase) {
+  const picks = game.turns?.[t]?.picks || {};
+  const opp = otherOf(role);
+  let tag = '', cls = '';
+  if (picks[role] === i) { tag = 'jij'; cls = 'mine'; }
+  else if (picks[opp] === i) { tag = esc(oppName()); cls = 'taken'; }
+  else if (leftoverIndex(game, t) === i) { tag = draft?.leftoverBought ? 'gekocht' : 'rest'; cls = 'rest'; }
+  const pickable = phase === 'pick' && picks[opp] !== i;
+  if (pickable && pickChoice === i) cls += ' chosen';
+  return `<button class="card ${cls} ${pickable ? 'pickable' : ''}" data-card="${i}" ${pickable ? '' : 'tabindex="-1"'}
+     style="--c:${card.color === 'regenboog' ? '#999' : COLORS[card.color]}">
+    <span class="card-shape">${shapeSvg(card.shape, card.color, 15)}</span>
+    ${card.coin ? '<span class="card-coin">🪙</span>' : ''}
+    ${card.color === 'regenboog' ? '<span class="card-rb">overal</span>' : ''}
+    ${tag ? `<span class="card-tag">${tag}</span>` : ''}
+  </button>`;
+}
+
+function actionsHtml(phase, t) {
+  if (phase === 'pick') {
+    return `<div class="actions"><button class="btn primary" id="pick" ${pickChoice === null ? 'disabled' : ''}>Kies deze kaart</button></div>`;
+  }
+  if (phase !== 'place') return '';
+  const item = draft.queue[0];
+  const coins = draft.sheet.coins;
+  const lo = leftoverIndex(game, t);
+  const selInfo = selectionState();
+  const btns = [];
+  if (item) {
+    btns.push(`<button class="btn primary" id="place" ${selInfo.ok ? '' : 'disabled'}>Plaats</button>`);
+    if (item.kind === 'card') {
+      if (!item.wild && item.card.color !== 'regenboog') btns.push(`<button class="btn" id="wild" ${coins >= 1 ? '' : 'disabled'}>Regenboog <small>1🪙</small></button>`);
+      btns.push(`<button class="btn" id="discard">Wegleggen <small>+2🪙</small></button>`);
+    } else {
+      btns.push(`<button class="btn" id="skip">Overslaan</button>`);
+    }
+  } else {
+    btns.push(`<button class="btn primary" id="done">Klaar</button>`);
+  }
+  btns.push(`<button class="btn" id="singles" ${coins >= 2 ? '' : 'disabled'}>2 losse vakjes <small>2🪙</small></button>`);
+  if (lo !== null && !draft.leftoverBought) btns.push(`<button class="btn" id="leftover" ${coins >= 3 ? '' : 'disabled'}>Restkaart ook <small>3🪙</small></button>`);
+  btns.push(`<button class="btn ghost" id="reset">Opnieuw</button>`);
+  return `${selInfo.msg ? `<div class="selmsg ${selInfo.ok ? 'ok' : 'bad'}">${selInfo.msg}</div>` : ''}<div class="actions">${btns.join('')}</div>`;
+}
+
+function currentItemSpec() {
+  const item = draft?.queue[0];
+  if (!item) return null;
+  if (item.kind === 'single') return { shape: 'I1', color: 'regenboog' };
+  return { shape: item.card.shape, color: item.wild ? 'regenboog' : item.card.color };
+}
+
+function selectionState() {
+  const spec = currentItemSpec();
+  if (!spec || !sel.length) return { ok: false, msg: '' };
+  const need = SHAPES[spec.shape].length;
+  if (sel.length < need) return { ok: false, msg: `${sel.length} van ${need} vakjes gekozen` };
+  if (sel.length > need) return { ok: false, msg: `Te veel vakjes: kies er ${need}` };
+  const zone = zoneById[sel[0][0]];
+  const err = checkPlacement(zone, draft.sheet.filled, sel.map(s => [s[1], s[2]]), spec.color, spec.shape);
+  return err ? { ok: false, msg: err } : { ok: true, msg: 'Past! Druk op Plaats.' };
+}
+
+function rowLabel(zone, r) {
+  if (zone.id === 'akker') return `${zone.rowPoints[r]}`;
+  if (zone.id === 'toren') { const h = zone.map.length - r; return zone.floors[h] ? `${zone.floors[h]}` : ''; }
+  return null;
+}
+
+function zoneHtml(zone, sheet) {
+  const zf = sheet.filled[zone.id] || {};
+  const R = zone.map.length, C = zone.map[0].length;
+  const pts = scoreZone(zone, sheet.filled);
+  const hasLabels = rowLabel(zone, 0) !== null;
+  const fresh = view === 'me' && draft ? (draft.fresh[zone.id] || {}) : {};
+  let cells = '';
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      const cell = zoneCell(zone, r, c);
+      if (!cell) { cells += '<span class="cell void"></span>'; continue; }
+      const k = key(r, c);
+      const cls = ['cell'];
+      if (cell.start) cls.push('start');
+      if (zf[k]) cls.push('filled');
+      if (fresh[k]) cls.push('fresh');
+      if (view === 'me' && sel.some(s => s[0] === zone.id && s[1] === r && s[2] === c)) cls.push('sel');
+      let inner = '';
+      if (cell.stone) inner = '<i class="stone"></i>';
+      else if (cell.gate) inner = '<i class="gate">⛩</i>';
+      else if (cell.coin) inner = '<i class="coin">🪙</i>';
+      if (zone.id === 'park' && r === 3 && c === 3 && !zf[k]) inner = '<i class="centre">✦</i>';
+      let style = '';
+      if (zone.id === 'wijken') {
+        const reg = zone.map[r][c];
+        const edge = (rr, cc) => zone.map[rr]?.[cc] !== reg;
+        const sh = [];
+        if (edge(r - 1, c)) sh.push('inset 0 3px 0 0 var(--wall)');
+        if (r === R - 1) sh.push('inset 0 -3px 0 0 var(--wall)');
+        if (edge(r, c - 1)) sh.push('inset 3px 0 0 0 var(--wall)');
+        if (c === C - 1) sh.push('inset -3px 0 0 0 var(--wall)');
+        if (sh.length) style = `style="box-shadow:${sh.join(',')}"`;
+      }
+      cells += `<button class="${cls.join(' ')}" data-z="${zone.id}" data-r="${r}" data-c="${c}" ${style}>${inner}</button>`;
+    }
+    if (hasLabels) cells += `<span class="rowlabel">${rowLabel(zone, r)}</span>`;
+  }
+  return `<section class="zone" style="--zc:${COLORS[zone.color]}">
+    <div class="zone-head"><span>${zone.icon} ${zone.name}</span><b>${pts}</b></div>
+    <p class="hint">${zone.hint}</p>
+    <div class="grid" style="grid-template-columns:repeat(${C}, var(--cs))${hasLabels ? ' 2em' : ''}">${cells}</div>
+  </section>`;
+}
+
+function bind() {
+  $app.querySelectorAll('[data-view]').forEach(b => (b.onclick = () => { view = b.dataset.view; sel = []; render(); }));
+  $app.querySelectorAll('.card.pickable').forEach(b => (b.onclick = () => { pickChoice = Number(b.dataset.card); render(); }));
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+  on('pick', doPick);
+  on('place', doPlace);
+  on('wild', () => { draft.sheet.coins -= 1; draft.queue[0].wild = true; draft.log.push('maakte regenboog'); sel = []; render(); });
+  on('discard', () => { draft.sheet.coins += 2; draft.queue.shift(); draft.log.push('legde de kaart weg (+2🪙)'); sel = []; render(); });
+  on('skip', () => { draft.queue.shift(); sel = []; render(); });
+  on('singles', () => { draft.sheet.coins -= 2; draft.queue.push({ kind: 'single' }, { kind: 'single' }); render(); });
+  on('leftover', () => {
+    const t = draft.turn;
+    draft.sheet.coins -= 3; draft.leftoverBought = true;
+    draft.queue.push({ kind: 'leftover', card: revealed(game.seed, t)[leftoverIndex(game, t)], wild: false });
+    render();
+  });
+  on('reset', () => { draft = freshDraft(draft.turn); sel = []; render(); });
+  on('done', doDone);
+  on('rules', showRules);
+  on('share', shareLink);
+  on('bell', askNotify);
+  if (view === 'me' && draft?.queue[0]) {
+    $app.querySelectorAll('.sheet .cell:not(.void)').forEach(b => (b.onclick = () => tapCell(b.dataset.z, +b.dataset.r, +b.dataset.c)));
+  }
+}
+
+function tapCell(z, r, c) {
+  if (draft.sheet.filled[z]?.[key(r, c)]) return;
+  if (sel.length && sel[0][0] !== z) sel = [];
+  const i = sel.findIndex(s => s[1] === r && s[2] === c);
+  if (i >= 0) sel.splice(i, 1); else sel.push([z, r, c]);
+  render();
+}
+
+async function doPick() {
+  const t = currentTurn(game);
+  const card = revealed(game.seed, t)[pickChoice];
+  const coins = sheetOf(role).coins + (card.coin ? 1 : 0);
+  const i = pickChoice;
+  pickChoice = null;
+  await backend.update(code, { [`turns/${t}/picks/${role}`]: i, [`sheets/${role}/coins`]: coins });
+  if (card.coin) toast('+1 munt voor de munt op de kaart');
+}
+
+function doPlace() {
+  const st = selectionState();
+  if (!st.ok) return;
+  const z = sel[0][0];
+  const zone = zoneById[z];
+  draft.sheet.filled[z] = draft.sheet.filled[z] || {};
+  draft.fresh[z] = draft.fresh[z] || {};
+  let gained = 0;
+  for (const [, r, c] of sel) {
+    draft.sheet.filled[z][key(r, c)] = 1;
+    draft.fresh[z][key(r, c)] = 1;
+    if (zoneCell(zone, r, c).coin) gained++;
+  }
+  draft.sheet.coins += gained;
+  const item = draft.queue.shift();
+  draft.log.push(item.kind === 'single' ? `los vakje in ${zone.name}` : `${item.kind === 'leftover' ? 'restkaart' : 'kaart'} in ${zone.name}`);
+  sel = [];
+  if (gained) toast(`+${gained} munt${gained > 1 ? 'en' : ''}!`);
+  render();
+}
+
+async function doDone() {
+  const t = draft.turn;
+  const sheet = { coins: draft.sheet.coins, filled: draft.sheet.filled };
+  const log = draft.log.join(', ') || 'deed niets';
+  await backend.update(code, {
+    [`sheets/${role}`]: sheet,
+    [`turns/${t}/done/${role}`]: true,
+    [`turns/${t}/log/${role}`]: log,
+  });
+}
+
+function renderLobby() {
+  const link = shareUrl();
+  $app.innerHTML = `<div class="page home">
+    <div class="logo">${logoSvg()}</div><h1>Wachten op je tegenstander</h1>
+    <p class="sub">Stuur deze link. Zodra die geopend is, begint het spel.</p>
+    <div class="code">${esc(code)}</div>
+    <input class="linkbox" readonly value="${esc(link)}">
+    <button class="btn primary big" id="share">Link delen</button>
+    <a class="link" href="./">Terug</a>
+  </div>`;
+  document.getElementById('share').onclick = shareLink;
+}
+
+function renderEnd() {
+  const a = scoreSheet(sheetOf(role).filled), b = scoreSheet(sheetOf(otherOf(role)).filled);
+  const res = a.total > b.total ? '🎉 Jij wint!' : a.total < b.total ? `${esc(oppName())} wint!` : 'Gelijkspel!';
+  const row = (z) => `<tr><td>${z.icon} ${z.name}</td><td>${a.zones[z.id]}</td><td>${b.zones[z.id]}</td></tr>`;
+  $app.innerHTML = `<div class="page end">
+    <h1>${res}</h1>
+    <table class="final"><tr><th></th><th>${esc(me.name)}</th><th>${esc(oppName())}</th></tr>
+      ${ZONES.map(row).join('')}
+      <tr><td>Laagste dubbel</td><td>${a.lowest}</td><td>${b.lowest}</td></tr>
+      <tr class="tot"><td>Totaal</td><td>${a.total}</td><td>${b.total}</td></tr></table>
+    <div class="scores">
+      <button class="score ${view === 'me' ? 'on' : ''}" data-view="me"><b>Mijn blad</b></button>
+      <button class="score ${view === 'opp' ? 'on' : ''}" data-view="opp"><b>Blad ${esc(oppName())}</b></button>
+    </div>
+    <main class="sheet readonly">${ZONES.map(z => zoneHtml(z, view === 'me' ? sheetOf(role) : sheetOf(otherOf(role)))).join('')}</main>
+    <button class="btn primary big" id="again">Nieuw spel</button>
+  </div>`;
+  $app.querySelectorAll('[data-view]').forEach(btn => (btn.onclick = () => { view = btn.dataset.view; renderEnd(); }));
+  document.getElementById('again').onclick = () => { history.pushState({}, '', './'); code = null; unsub?.(); renderHome(); };
+}
+
+function shareUrl() {
+  const u = new URL(location.href);
+  u.search = '';
+  u.searchParams.set('g', code);
+  return u.toString();
+}
+async function shareLink() {
+  const url = shareUrl();
+  const text = `Speel je Vakwerk met me? Code ${code}`;
+  if (navigator.share) { try { await navigator.share({ title: 'Vakwerk', text, url }); } catch {} return; }
+  try { await navigator.clipboard.writeText(url); toast('Link gekopieerd'); } catch { prompt('Kopieer de link:', url); }
+}
+async function askNotify() {
+  if (!('Notification' in window)) { toast('Meldingen werken hier niet. Voeg de app toe aan je beginscherm.'); return; }
+  const p = await Notification.requestPermission();
+  toast(p === 'granted' ? 'Je krijgt een melding als je aan de beurt bent (zolang de app open staat).' : 'Meldingen staan uit.');
+}
+
+function showRules() {
+  const d = document.getElementById('rules-dlg');
+  d.showModal();
+}
+
+function logoSvg(s = 64) {
+  const u = s / 4;
+  const sq = (x, y, c) => `<rect x="${x * u + 1}" y="${y * u + 1}" width="${u - 2}" height="${u - 2}" rx="${u / 5}" fill="${c}"/>`;
+  return `<svg width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">${sq(0, 0, COLORS.geel)}${sq(1, 0, COLORS.geel)}${sq(2, 1, COLORS.paars)}${sq(3, 1, COLORS.paars)}${sq(0, 2, COLORS.groen)}${sq(1, 2, COLORS.groen)}${sq(1, 3, COLORS.groen)}${sq(3, 2, COLORS.rood)}${sq(2, 3, COLORS.blauw)}${sq(3, 3, COLORS.blauw)}</svg>`;
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+boot();
