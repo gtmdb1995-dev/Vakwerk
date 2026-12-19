@@ -33,6 +33,7 @@ let role = null;          // 'p1' | 'p2' | null
 let draft = null;         // lokale beurt: wordt pas bij "Klaar" verstuurd
 let sel = [];             // geselecteerde vakjes [zoneId, r, c]
 let view = 'me';
+let hidden = false;      // punten verbergen tot het einde
 let unsub = null;
 let lastPhase = null;
 let toastTimer = null;
@@ -84,6 +85,7 @@ function renderHome() {
     <p class="sub">Kies vormen, teken ze op je blad en scoor in vijf gebieden. Voor twee spelers, waar je ook bent.</p>
     ${backend.mode === 'local' ? '<p class="note">Testmodus: spellen staan alleen op dit apparaat.</p>' : ''}
     <label class="field">Jouw naam<input id="name" maxlength="16" value="${esc(me.name)}" placeholder="bijv. Matthijs" autocomplete="nickname"></label>
+    <label class="check"><input type="checkbox" id="hide" ${LS.get('vk_hide', true) ? 'checked' : ''}> Punten pas aan het einde tonen</label>
     <button class="btn primary big" id="new">Nieuw spel</button>
     <div class="join">
       <input id="joincode" maxlength="6" placeholder="Code" autocapitalize="characters">
@@ -99,9 +101,10 @@ function renderHome() {
   };
   document.getElementById('new').onclick = async () => {
     if (!nameOk()) return;
+    const hide = document.getElementById('hide').checked; LS.set('vk_hide', hide);
     const c = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
     await backend.create(c, {
-      v: RULES_VERSION, created: Date.now(), seed: Math.floor(Math.random() * 2 ** 31),
+      v: RULES_VERSION, created: Date.now(), hideScores: hide, seed: Math.floor(Math.random() * 2 ** 31),
       players: { p1: { id: me.id, name: me.name } },
       sheets: { p1: { coins: START_COINS }, p2: { coins: START_COINS } },
     });
@@ -204,6 +207,7 @@ function render() {
   const lastLog = t > 0 ? game.turns?.[t - 1]?.log?.[opp] : null;
   const spec = view === 'me' ? currentItemSpec() : null;
   const showCards = phase !== 'place';
+  hidden = !!game.hideScores;
 
   $app.innerHTML = `
   <header class="bar">
@@ -213,8 +217,8 @@ function render() {
     <button class="icon-btn" id="bell" aria-label="Meldingen">🔔</button>
   </header>
   <div class="scores">
-    <button class="score ${view === 'me' ? 'on' : ''}" data-view="me"><b>${esc(me.name || 'Jij')}</b><span>${myScore}</span></button>
-    <button class="score ${view === 'opp' ? 'on' : ''}" data-view="opp"><b>${esc(oppName())}</b><span>${oppScore}</span></button>
+    <button class="score ${view === 'me' ? 'on' : ''}" data-view="me"><b>${esc(me.name || 'Jij')}</b><span>${hidden ? '?' : myScore}</span></button>
+    <button class="score ${view === 'opp' ? 'on' : ''}" data-view="opp"><b>${esc(oppName())}</b><span>${hidden ? '?' : oppScore}</span></button>
   </div>
   ${lastLog ? `<div class="lastlog">${esc(oppName())}: ${esc(lastLog)}</div>` : ''}
   ${showCards ? `<section class="table">
@@ -225,7 +229,7 @@ function render() {
   <main class="sheet ${view === 'opp' ? 'readonly' : ''} ${spec ? 'placing' : ''}">
     ${ZONES.map(z => zoneHtml(z, shown, spec)).join('')}
     ${coinTrackHtml(shown.coins)}
-    <div class="total-row">Laagste gebied telt dubbel: <b>+${scoreSheet(shown.filled).lowest}</b> · Totaal <b>${scoreSheet(shown.filled).total}</b></div>
+    ${hidden ? '<div class="total-row">De punten worden aan het einde geteld 🤫</div>' : `<div class="total-row">Laagste gebied telt dubbel: <b>+${scoreSheet(shown.filled).lowest}</b> · Totaal <b>${scoreSheet(shown.filled).total}</b></div>`}
   </main>
   <footer class="foot"><button class="link" id="rules">Spelregels</button> · Code <b>${esc(code)}</b> <button class="link" id="share">Delen</button></footer>
   ${phase === 'place' && view === 'me' ? dockHtml(t) : ''}`;
@@ -390,7 +394,7 @@ function zoneHtml(zone, sheet, spec) {
   if (zone.id === 'paden') foot = `<div class="ptable">${zone.stonePoints.map((p, n) => (n >= 2 ? `<span><small>${n}</small>${p}</span>` : '')).join('')}</div>`;
   if (zone.id === 'park') foot = `<div class="ptable">${zone.gatePoints.map((p, n) => (n >= 1 ? `<span><small>${n}⛩</small>${p}</span>` : '')).join('')}</div>`;
   return `<section class="zone ${spec ? (target ? 'target' : 'dim') : ''}" id="zone-${zone.id}" style="--zc:${COLORS[zone.color]}">
-    <div class="zone-head"><span>${zone.icon} ${zone.name}</span><b>${pts}</b></div>
+    <div class="zone-head"><span>${zone.icon} ${zone.name}</span>${hidden ? '' : `<b>${pts}</b>`}</div>
     <p class="hint">${zone.hint}</p>
     <div class="grid" data-zone="${zone.id}" style="grid-template-columns:repeat(${C}, var(--cs))${hasLabels ? ' 2em' : ''}">${cells}</div>
     ${foot}
@@ -561,6 +565,7 @@ function renderLobby() {
 }
 
 function renderEnd() {
+  hidden = false;
   const a = scoreSheet(sheetOf(role).filled), b = scoreSheet(sheetOf(otherOf(role)).filled);
   const res = a.total > b.total ? '🎉 Jij wint!' : a.total < b.total ? `${esc(oppName())} wint!` : 'Gelijkspel!';
   const row = (z) => `<tr><td>${z.icon} ${z.name}</td><td>${a.zones[z.id]}</td><td>${b.zones[z.id]}</td></tr>`;
