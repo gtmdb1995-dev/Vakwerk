@@ -223,7 +223,7 @@ export function matchesShape(cells, shapeName) {
 export function checkPlacement(zone, filled, cells, cardColor, shapeName) {
   const zf = filled[zone.id] || {};
   if (cardColor !== 'regenboog' && cardColor !== zone.color) {
-    return `Deze kaart is ${COLOR_NAMES[cardColor]}: die hoort in een ${COLOR_NAMES[cardColor]} gebied.`;
+    return `Deze kaart is ${COLOR_NAMES[cardColor]}: die hoort in het ${({ geel: 'gele', paars: 'paarse', rood: 'rode', groen: 'groene', blauw: 'blauwe' })[cardColor]} gebied.`;
   }
   for (const [r, c] of cells) {
     if (!zoneCell(zone, r, c)) return 'Daar is geen vakje.';
